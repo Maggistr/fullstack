@@ -271,8 +271,10 @@ def check(name, cond, detail=""):
     return cond
 
 
-def call(method, path, token=None, body=None, form=None, headers=None):
+def call(method, path, token=None, body=None, form=None, headers=None, cookie=None):
     data, hdr = None, dict(headers or {})
+    if cookie:
+        hdr["Cookie"] = f"refresh_token={cookie}"
     if body is not None:
         data, hdr["Content-Type"] = json.dumps(body).encode(), "application/json"
     elif form is not None:
@@ -296,8 +298,24 @@ def db(sql, **params):
         return c.execute(text(sql), params).scalar()
 
 
+def set_cookie_line(headers, name="refresh_token"):
+    for line in headers.get_all("Set-Cookie") or []:
+        if line.startswith(name + "="):
+            return line
+    return ""
+
+
+def cookie_value(headers, name="refresh_token"):
+    line = set_cookie_line(headers, name)
+    return line.split(";", 1)[0].split("=", 1)[1] if line else None
+
+
 def login(email, password=PASSWORD):
-    return call("POST", "/auth/login", form={"username": email, "password": password})
+    """Вход. Access token — из тела ответа, refresh token — из httpOnly-cookie (в тело он не попадает)."""
+    s, b, h = call("POST", "/auth/login", form={"username": email, "password": password})
+    if s == 200 and isinstance(b, dict):
+        b = {**b, "_refresh_in_body": "refresh_token" in b, "refresh_token": cookie_value(h)}
+    return s, b, h
 
 
 try:
@@ -311,7 +329,8 @@ try:
         headers={"Origin": WEB, "Access-Control-Request-Method": "POST",
                  "Access-Control-Request-Headers": "content-type,authorization"},
     )
-    check("CORS: frontend (5173) допущен к API", h.get("access-control-allow-origin") == WEB, f"[{s}]")
+    check("CORS: frontend (5173) допущен к API вместе с cookie (allow-credentials)",
+          h.get("access-control-allow-origin") == WEB and h.get("access-control-allow-credentials") == "true", f"[{s}]")
 
     # --- публичное / приватное
     s, _, h = call("GET", "/meetings")
@@ -330,9 +349,12 @@ try:
     ph = db("select password_hash from users where email = :e", e=EMAIL_A)
     check("В БД лежит хеш argon2id, а не пароль", bool(ph) and ph.startswith("$argon2id$") and PASSWORD not in ph)
 
-    s, tok_a, _ = login(EMAIL_A)
-    check("Вход → 200, выданы access и refresh токены",
-          s == 200 and tok_a.get("access_token") and tok_a.get("refresh_token"))
+    s, tok_a, h_login = login(EMAIL_A)
+    check("Вход → 200: access token в теле, refresh token в cookie",
+          s == 200 and tok_a.get("access_token") and tok_a.get("refresh_token") and not tok_a["_refresh_in_body"])
+    line = set_cookie_line(h_login)
+    check("Cookie: HttpOnly, Path=/auth, SameSite, срок жизни",
+          all(x in line for x in ("HttpOnly", "Path=/auth", "SameSite=", "Max-Age=")), line)
     A = tok_a["access_token"]
     s, me, _ = call("GET", "/auth/me", A)
     check("GET /auth/me → текущий пользователь", s == 200 and me["email"] == EMAIL_A)
@@ -414,15 +436,85 @@ try:
           db("select title from meetings where id = :i", i=mid).endswith("(ред.)")
           and db("select status from tasks where id = :i", i=tid) == "done")
 
+    # --- личный кабинет
+    s, prof, _ = call("GET", "/users/me", A)
+    check("GET /users/me → профиль с датой регистрации", s == 200 and prof["email"] == EMAIL_A and prof["created_at"])
+    s, stats, _ = call("GET", "/users/me/stats", A)
+    check("Статистика: собрания, задачи по статусам, просрочено",
+          s == 200 and stats["meetings"] == 1 and stats["tasks_total"] == 1
+          and stats["tasks_by_status"]["done"] == 1 and stats["tasks_overdue"] == 0, str(stats))
+    s, stats_b, _ = call("GET", "/users/me/stats", B)
+    check("Статистика другого пользователя не включает чужие данные",
+          s == 200 and stats_b["meetings"] == 0 and stats_b["tasks_total"] == 0)
+    s, upd, _ = call("PATCH", "/users/me", A, body={"name": "Анна Новая"})
+    check("PATCH /users/me меняет имя, в БД обновилось",
+          s == 200 and upd["name"] == "Анна Новая"
+          and db("select name from users where email = :e", e=EMAIL_A) == "Анна Новая")
+    EMAIL_A2 = f"lab5check-a2-{RUN}@example.com"
+    s, _, _ = call("PATCH", "/users/me", A, body={"email": EMAIL_A2})
+    check("Смена email без пароля → 400 (не 401, сессия не сбрасывается)", s == 400)
+    s, _, _ = call("PATCH", "/users/me", A, body={"email": EMAIL_B, "current_password": PASSWORD})
+    check("Смена email на занятый → 409", s == 409)
+    s, upd, _ = call("PATCH", "/users/me", A, body={"email": EMAIL_A2, "current_password": PASSWORD})
+    check("Смена email с паролем → 200, в БД новый email",
+          s == 200 and upd["email"] == EMAIL_A2
+          and db("select count(*) from users where email = :e", e=EMAIL_A2) == 1)
+    check("Вход под новым email работает, под старым нет",
+          login(EMAIL_A2)[0] == 200 and login(EMAIL_A)[0] == 401)
+
+    s, tok_x, _ = login(EMAIL_A2)  # ещё одна сессия («другое устройство»)
+    old_hash = db("select password_hash from users where email = :e", e=EMAIL_A2)
+    NEW_PASSWORD = "lab5-new-pass-2"
+    s, _, _ = call("POST", "/users/me/password", A, body={"current_password": "wrong-pass-1", "new_password": NEW_PASSWORD})
+    check("Смена пароля с неверным текущим → 400", s == 400)
+    s, _, _ = call("POST", "/users/me/password", A, body={"current_password": PASSWORD, "new_password": PASSWORD})
+    check("Новый пароль совпадает с текущим → 400", s == 400)
+    s, _, _ = call("POST", "/users/me/password", A, body={"current_password": PASSWORD, "new_password": NEW_PASSWORD})
+    new_hash = db("select password_hash from users where email = :e", e=EMAIL_A2)
+    check("POST /users/me/password → 204, в БД новый хеш argon2id",
+          s == 204 and new_hash != old_hash and new_hash.startswith("$argon2id$"))
+    check("Старый пароль не работает, новый работает",
+          login(EMAIL_A2, PASSWORD)[0] == 401 and login(EMAIL_A2, NEW_PASSWORD)[0] == 200)
+    check("После смены пароля другая сессия завершена (refresh → 401)",
+          call("POST", "/auth/refresh", cookie=tok_x["refresh_token"])[0] == 401)
+
+    s, sessions, _ = call("GET", "/users/me/sessions", A)
+    current = [x for x in sessions if x["current"]] if s == 200 else []
+    check("GET /users/me/sessions: одна текущая сессия, токены не раскрываются",
+          s == 200 and len(current) == 1 and "refresh" not in json.dumps(sessions))
+    others = [x for x in sessions if not x["current"]] if s == 200 else []
+    check("Активные сессии в ответе совпадают с БД",
+          len(sessions) == db("select count(*) from refresh_tokens rt join users u on u.id = rt.user_id "
+                              "where u.email = :e and rt.revoked_at is null and rt.expires_at > now()", e=EMAIL_A2))
+    if others:
+        check("DELETE /users/me/sessions/{id} завершает чужую сессию → 204",
+              call("DELETE", f"/users/me/sessions/{others[0]['id']}", A)[0] == 204)
+    s, sessions_b, _ = call("GET", "/users/me/sessions", B)
+    if s == 200 and sessions_b:
+        check("Чужую сессию завершить нельзя → 404",
+              call("DELETE", f"/users/me/sessions/{sessions_b[0]['id']}", A)[0] == 404)
+    login(EMAIL_A2, NEW_PASSWORD)
+    check("DELETE /users/me/sessions («выйти на других») → 204, остаётся только текущая",
+          call("DELETE", "/users/me/sessions", A)[0] == 204
+          and [x["current"] for x in call("GET", "/users/me/sessions", A)[1]] == [True])
+
     # --- токены
-    s, tok2, _ = call("POST", "/auth/refresh", body={"refresh_token": tok_a["refresh_token"]})
-    check("POST /auth/refresh → новая пара токенов",
-          s == 200 and tok2["refresh_token"] != tok_a["refresh_token"])
+    s, _, _ = call("POST", "/auth/refresh")
+    check("Обновление без cookie → 401", s == 401)
     s, b, _ = call("POST", "/auth/refresh", body={"refresh_token": tok_a["refresh_token"]})
-    check("Использованный refresh token отозван → 401", s == 401 and "отозван" in b["detail"])
-    s, _, _ = call("POST", "/auth/refresh", body={"refresh_token": "не-токен"})
+    check("Refresh token в теле запроса игнорируется → 401", s == 401)
+    s, b, _ = call("POST", "/auth/refresh", cookie=tok_a["refresh_token"], headers={"Origin": "https://evil.example.com"})
+    check("Обновление с чужого Origin (CSRF) → 403", s == 403)
+    s, b, h_ref = call("POST", "/auth/refresh", cookie=tok_a["refresh_token"], headers={"Origin": WEB})
+    tok2 = {**b, "refresh_token": cookie_value(h_ref)} if s == 200 else {"refresh_token": None, "access_token": ""}
+    check("POST /auth/refresh (cookie, Origin frontend) → новый access token и новая cookie",
+          s == 200 and tok2["refresh_token"] and tok2["refresh_token"] != tok_a["refresh_token"]
+          and "refresh_token" not in b)
+    s, b, _ = call("POST", "/auth/refresh", cookie=tok_a["refresh_token"])
+    check("Использованный refresh token отклоняется → 401", s == 401 and "Некорректный" in b["detail"])
+    s, _, _ = call("POST", "/auth/refresh", cookie="unknown-token")
     check("Неизвестный refresh token → 401", s == 401)
-    s, _, _ = call("POST", "/auth/refresh", body={"refresh_token": tok2["access_token"]})
+    s, _, _ = call("POST", "/auth/refresh", cookie=tok2["access_token"])
     check("Access token нельзя использовать как refresh → 401", s == 401)
     s, _, _ = call("GET", "/auth/me", tok_a["refresh_token"])
     check("Refresh token нельзя использовать как access → 401", s == 401)
@@ -442,9 +534,10 @@ try:
     check("Удалённое собрание → 404", call("GET", f"/meetings/{mid}", A)[0] == 404)
 
     # --- выход
-    s, _, _ = call("POST", "/auth/logout", body={"refresh_token": tok2["refresh_token"]})
-    check("POST /auth/logout → 204", s == 204)
-    s, _, _ = call("POST", "/auth/refresh", body={"refresh_token": tok2["refresh_token"]})
+    s, _, h_out = call("POST", "/auth/logout", cookie=tok2["refresh_token"])
+    check("POST /auth/logout → 204 и команда удалить cookie (Max-Age=0)",
+          s == 204 and "Max-Age=0" in set_cookie_line(h_out))
+    s, _, _ = call("POST", "/auth/refresh", cookie=tok2["refresh_token"])
     check("После выхода refresh token не работает → 401", s == 401)
 finally:
     # Чистим за собой: каскад удалит собрания и сессии тестовых пользователей
