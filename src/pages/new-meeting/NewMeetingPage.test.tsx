@@ -19,7 +19,7 @@ function renderPage() {
 
 beforeEach(() => {
   vi.unstubAllGlobals();
-  tokenStorage.set("access", "refresh");
+  tokenStorage.set("access");
 });
 
 describe("NewMeetingPage", () => {

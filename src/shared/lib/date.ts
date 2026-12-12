@@ -20,3 +20,27 @@ export function isValidIsoDate(value: string): boolean {
   const date = new Date(y, m - 1, d);
   return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d;
 }
+
+const dateTimeFormatter = new Intl.DateTimeFormat("ru-RU", {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+/** Разбирает дату-время от сервера. Если часового пояса нет (SQLite), считаем время UTC. */
+export function parseServerDateTime(value: string): Date {
+  const hasZone = /(Z|[+-]\d{2}:?\d{2})$/.test(value);
+  return new Date(hasZone ? value : `${value}Z`);
+}
+
+/** "2026-12-06T10:05:00+00:00" → "6 декабря 2026 г., 13:05" (по локальному времени). */
+export function formatDateTime(value: string): string {
+  return dateTimeFormatter.format(parseServerDateTime(value));
+}
+
+/** Только дата из даты-времени: "6 декабря 2026 г." */
+export function formatDateFromDateTime(value: string): string {
+  return formatter.format(parseServerDateTime(value));
+}

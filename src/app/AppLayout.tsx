@@ -1,4 +1,5 @@
 import { NavLink, Outlet, useLocation } from "react-router-dom";
+import AccountCircleOutlinedIcon from "@mui/icons-material/AccountCircleOutlined";
 import { AppBar, Box, Button, Container, Fade, Toolbar, Typography } from "@mui/material";
 import { LogoutButton } from "@/features/logout";
 import { useAuth } from "@/entities/user";
@@ -37,9 +38,23 @@ export default function AppLayout() {
               {item.label}
             </Button>
           ))}
-          <Typography variant="body2" sx={{ ml: 1, opacity: 0.85 }} data-testid="current-user">
+          <Button
+            color="inherit"
+            component={NavLink}
+            to="/profile"
+            startIcon={<AccountCircleOutlinedIcon />}
+            title="Личный кабинет"
+            data-testid="current-user"
+            sx={{
+              ml: 1,
+              borderBottom: "2px solid transparent",
+              borderRadius: 0,
+              transition: "border-color .2s",
+              "&.active": { borderBottomColor: "currentColor" },
+            }}
+          >
             {user?.name}
-          </Typography>
+          </Button>
           <LogoutButton />
         </Toolbar>
       </AppBar>

@@ -14,7 +14,7 @@ const meetings = [{ id: 1, title: "Планёрка", date: "2030-10-01", audio_
 
 beforeEach(() => {
   vi.unstubAllGlobals();
-  tokenStorage.set("access", "refresh");
+  tokenStorage.set("access");
 });
 
 const renderPage = () =>

@@ -4,6 +4,7 @@ import { LoginPage } from "@/pages/login";
 import { MeetingPage } from "@/pages/meeting";
 import { MeetingsPage } from "@/pages/meetings";
 import { NewMeetingPage } from "@/pages/new-meeting";
+import { ProfilePage } from "@/pages/profile";
 import { RegisterPage } from "@/pages/register";
 import { TasksPage } from "@/pages/tasks";
 import AppLayout from "./AppLayout";
@@ -38,6 +39,7 @@ export default function AppRoutes() {
           <Route path="/meetings/:id" element={<MeetingPage />} />
           <Route path="/new" element={<NewMeetingPage />} />
           <Route path="/tasks" element={<TasksPage />} />
+          <Route path="/profile" element={<ProfilePage />} />
           <Route path="*" element={<NotFound />} />
         </Route>
       </Route>

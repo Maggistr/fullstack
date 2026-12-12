@@ -39,7 +39,7 @@ function renderPage(path = "/meetings/1") {
 
 beforeEach(() => {
   vi.unstubAllGlobals();
-  tokenStorage.set("access", "refresh");
+  tokenStorage.set("access");
 });
 
 /** Хранилище «сервера» для теста: тесты меняют его так же, как это делал бы backend. */

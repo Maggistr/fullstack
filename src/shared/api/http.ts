@@ -3,9 +3,8 @@ import { tokenStorage } from "./tokenStorage";
 
 export const API_URL: string = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 
-interface TokenPair {
+interface AccessTokenDto {
   access_token: string;
-  refresh_token: string;
 }
 
 interface RequestOptions {
@@ -20,7 +19,7 @@ interface RequestOptions {
 
 let onSessionLost: () => void = () => {};
 
-/** Приложение сообщает, что делать, когда сессию восстановить нельзя (refresh token недействителен). */
+/** Приложение сообщает, что делать, когда сессию восстановить нельзя (refresh-cookie недействительна). */
 export function setSessionLostHandler(handler: () => void) {
   onSessionLost = handler;
 }
@@ -72,7 +71,8 @@ async function send(path: string, options: RequestOptions, withToken: boolean): 
   if (withToken && access) headers.Authorization = `Bearer ${access}`;
 
   try {
-    return await fetch(`${API_URL}${path}`, { method: options.method ?? "GET", headers, body });
+    // credentials: "include" — браузер отправляет и принимает httpOnly-cookie с refresh token
+    return await fetch(`${API_URL}${path}`, { method: options.method ?? "GET", headers, body, credentials: "include" });
   } catch {
     throw new ApiError("Не удалось связаться с сервером. Проверьте соединение и повторите попытку.", 0);
   }
@@ -80,23 +80,38 @@ async function send(path: string, options: RequestOptions, withToken: boolean): 
 
 // Одновременные запросы, получившие 401, ждут одно и то же обновление:
 // refresh token одноразовый, второй параллельный запрос с ним был бы отклонён.
+const RETRY_DELAY_MS = 300;
+
 let refreshing: Promise<boolean> | null = null;
 
-/** Обновляет пару токенов. false — сессии больше нет (токен недействителен). Сетевая ошибка — исключение. */
+/** Обновление не должно идти одновременно в нескольких вкладках: у них общая cookie, а токен одноразовый. */
+export async function withTabLock<T>(task: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator === "undefined" ? undefined : (navigator as Navigator & { locks?: LockManager }).locks;
+  return locks ? await locks.request("meetings-refresh-token", task) : await task();
+}
+
+/** Получает новый access token по refresh-cookie. false — сессии больше нет. Сетевая ошибка — исключение. */
 function refreshTokens(): Promise<boolean> {
-  refreshing ??= (async () => {
-    const refresh = tokenStorage.getRefresh();
-    if (!refresh) return false;
-    const response = await send("/auth/refresh", { method: "POST", json: { refresh_token: refresh }, public: true }, false);
-    if (response.status === 401 || response.status === 422) {
+  refreshing ??= withTabLock(async () => {
+    const request = () => send("/auth/refresh", { method: "POST", public: true }, false);
+    let response = await request();
+    if (response.status === 401) {
+      // Без Web Locks другая вкладка могла только что заменить cookie: повторяем один раз уже с новой
+      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+      response = await request();
+    }
+    if (response.status === 401) {
       tokenStorage.clear();
       return false;
     }
-    if (!response.ok) throw new ApiError(errorMessage(response.status, null), response.status);
-    const tokens = (await response.json()) as TokenPair;
-    tokenStorage.set(tokens.access_token, tokens.refresh_token);
+    if (!response.ok) {
+      const body: unknown = await response.json().catch(() => null);
+      throw new ApiError(errorMessage(response.status, body), response.status);
+    }
+    const tokens = (await response.json()) as AccessTokenDto;
+    tokenStorage.set(tokens.access_token);
     return true;
-  })().finally(() => {
+  }).finally(() => {
     refreshing = null;
   });
   return refreshing;
@@ -112,8 +127,8 @@ async function parse<T>(response: Response): Promise<T> {
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
   let response = await send(path, options, !options.public);
 
-  if (response.status === 401 && !options.public && tokenStorage.getRefresh()) {
-    // Access token истёк или его нет (после перезагрузки страницы): пробуем обновить и повторить запрос
+  if (response.status === 401 && !options.public && tokenStorage.hasSession()) {
+    // Access token истёк или его нет (после перезагрузки страницы): пробуем обновить по cookie и повторить запрос
     const restored = await refreshTokens();
     if (restored) response = await send(path, options, true);
   }

@@ -4,6 +4,7 @@ export interface Call {
   method: string;
   path: string;
   body: unknown;
+  credentials?: RequestCredentials;
 }
 
 type Handler = (call: Call) => { status?: number; body?: unknown } | undefined;
@@ -19,6 +20,7 @@ export function mockFetch(handler: Handler) {
         method: init?.method ?? "GET",
         path,
         body: typeof init?.body === "string" ? JSON.parse(init.body) : init?.body,
+        credentials: init?.credentials,
       };
       calls.push(call);
       const result = handler(call) ?? { status: 404, body: { detail: `no mock for ${call.method} ${path}` } };
