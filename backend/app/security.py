@@ -3,6 +3,7 @@
 import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
+from typing import NamedTuple
 
 import jwt
 from argon2 import PasswordHasher
@@ -43,25 +44,32 @@ def needs_rehash(password_hash: str) -> bool:
 
 
 # ---------- access token (JWT) ----------
-def create_access_token(user_id: int) -> str:
+class AccessClaims(NamedTuple):
+    user_id: int
+    # id сессии (записи refresh_tokens), для которой выдан токен
+    session_id: int
+
+
+def create_access_token(user_id: int, session_id: int) -> str:
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
         "type": ACCESS_TOKEN_TYPE,
         "iat": now,
         "exp": now + timedelta(minutes=settings.access_token_expire_minutes),
+        "sid": session_id,
     }
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
 
-def decode_access_token(token: str) -> int:
-    """Возвращает id пользователя или бросает TokenError."""
+def decode_access_claims(token: str) -> AccessClaims:
+    """Проверяет токен и возвращает id пользователя и id сессии или бросает TokenError."""
     try:
         payload = jwt.decode(
             token,
             settings.jwt_secret_key,
             algorithms=[settings.jwt_algorithm],
-            options={"require": ["exp", "sub", "type"]},
+            options={"require": ["exp", "sub", "type", "sid"]},
         )
     except jwt.ExpiredSignatureError:
         raise TokenError("Срок действия токена истёк") from None
@@ -71,7 +79,7 @@ def decode_access_token(token: str) -> int:
     if payload["type"] != ACCESS_TOKEN_TYPE:
         raise TokenError("Некорректный токен")
     try:
-        return int(payload["sub"])
+        return AccessClaims(int(payload["sub"]), int(payload["sid"]))
     except (TypeError, ValueError):
         raise TokenError("Некорректный токен") from None
 

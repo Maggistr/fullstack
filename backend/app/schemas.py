@@ -32,18 +32,68 @@ class UserOut(BaseModel):
     id: int
     email: str
     name: str
+    created_at: dt.datetime
 
 
-class TokenPair(BaseModel):
+class ProfileUpdate(BaseModel):
+    """Изменение профиля: передаются только изменяемые поля."""
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=100)] | None = None
+    email: EmailStr | None = None
+    # Нужен только при смене email
+    current_password: Annotated[str, StringConstraints(max_length=128)] | None = None
+
+    @field_validator("name", "email", mode="before")
+    @classmethod
+    def not_null(cls, value):
+        if value is None:
+            raise ValueError("значение не может быть null")
+        return value
+
+    @field_validator("email")
+    @classmethod
+    def lower_email(cls, value: str) -> str:
+        return value.lower()
+
+
+class PasswordChange(BaseModel):
+    current_password: Annotated[str, StringConstraints(min_length=1, max_length=128)]
+    new_password: Annotated[str, StringConstraints(min_length=8, max_length=128)]
+
+
+class SessionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    # Когда выдана текущая пара токенов (вход или последнее обновление)
+    created_at: dt.datetime
+    expires_at: dt.datetime
+    current: bool = False
+
+
+class TaskStats(BaseModel):
+    in_progress: int = 0
+    done: int = 0
+    postponed: int = 0
+
+
+class UserStats(BaseModel):
+    meetings: int
+    tasks_total: int
+    tasks_by_status: TaskStats
+    # Не выполненные задачи с прошедшим дедлайном
+    tasks_overdue: int
+    # Ближайший дедлайн среди невыполненных задач (сегодня или позже)
+    next_deadline: dt.date | None = None
+
+
+class AccessToken(BaseModel):
+    """Ответ входа и обновления. Refresh token в тело не попадает: он выдаётся в httpOnly-cookie."""
+
     access_token: str
-    refresh_token: str
     token_type: str = "bearer"
     # Срок действия access token в секундах
     expires_in: int
-
-
-class RefreshRequest(BaseModel):
-    refresh_token: Annotated[str, StringConstraints(min_length=1, max_length=512)]
 
 
 # ---------- Задачи ----------

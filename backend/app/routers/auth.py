@@ -1,6 +1,4 @@
-from datetime import datetime, timezone
-
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -8,27 +6,55 @@ from sqlalchemy.orm import Session
 from .. import crud, models, schemas, security
 from ..config import settings
 from ..database import get_db
-from ..dependencies import get_current_user, unauthorized
+from ..dependencies import check_origin, get_current_user, unauthorized
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-def _aware(value: datetime) -> datetime:
-    # SQLite возвращает время без часового пояса; в PostgreSQL оно уже с поясом
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+def _set_refresh_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        key=settings.cookie_name,
+        value=token,
+        max_age=settings.refresh_token_expire_days * 24 * 3600,
+        path=settings.cookie_path,
+        httponly=True,  # недоступна из JavaScript
+        secure=settings.cookie_secure,
+        samesite=settings.cookie_samesite,
+    )
 
 
-def _issue_tokens(db: Session, user: models.User) -> schemas.TokenPair:
+def _clear_refresh_cookie(response: Response) -> None:
+    response.delete_cookie(
+        key=settings.cookie_name,
+        path=settings.cookie_path,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite=settings.cookie_samesite,
+    )
+
+
+def _refresh_failure(detail: str) -> HTTPException:
+    """401 при обновлении: заодно просим браузер удалить негодную cookie."""
+    cleared = Response()
+    _clear_refresh_cookie(cleared)
+    return unauthorized(detail, headers={"set-cookie": cleared.headers["set-cookie"]})
+
+
+def _issue_tokens(db: Session, user: models.User, response: Response) -> schemas.AccessToken:
     refresh_token = security.generate_refresh_token()
-    crud.create_refresh_token(
+    session = crud.create_refresh_token(
         db,
         user.id,
         security.hash_refresh_token(refresh_token),
         security.refresh_token_expiry(),
     )
-    return schemas.TokenPair(
-        access_token=security.create_access_token(user.id),
-        refresh_token=refresh_token,
+    return _token_response(response, user.id, session.id, refresh_token)
+
+
+def _token_response(response: Response, user_id: int, session_id: int, refresh_token: str) -> schemas.AccessToken:
+    _set_refresh_cookie(response, refresh_token)
+    return schemas.AccessToken(
+        access_token=security.create_access_token(user_id, session_id),
         expires_in=settings.access_token_expire_minutes * 60,
     )
 
@@ -46,42 +72,65 @@ def register(data: schemas.UserCreate, db: Session = Depends(get_db)):
         ) from None
 
 
-@router.post("/login", response_model=schemas.TokenPair)
-def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    """Вход по email и паролю. Поле формы `username` — это email (так требует OAuth2 и Swagger UI)."""
+@router.post("/login", response_model=schemas.AccessToken)
+def login(response: Response, form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+    """Вход по email и паролю. Поле формы `username` — это email (так требует OAuth2 и Swagger UI).
+
+    Access token возвращается в теле ответа, refresh token — в httpOnly-cookie."""
     user = crud.get_user_by_email(db, form.username)
     if not security.verify_password(form.password, user.password_hash if user else None):
         raise unauthorized("Неверный email или пароль")
     crud.delete_expired_refresh_tokens(db, user.id)
-    return _issue_tokens(db, user)
+    return _issue_tokens(db, user, response)
 
 
-@router.post("/refresh", response_model=schemas.TokenPair)
-def refresh(data: schemas.RefreshRequest, db: Session = Depends(get_db)):
-    """Обмен refresh token на новую пару токенов. Использованный refresh token отзывается."""
-    stored = crud.get_refresh_token(db, security.hash_refresh_token(data.refresh_token))
+@router.post("/refresh", response_model=schemas.AccessToken, dependencies=[Depends(check_origin)])
+def refresh(
+    response: Response,
+    db: Session = Depends(get_db),
+    refresh_token: str | None = Cookie(default=None, alias=settings.cookie_name),
+):
+    """Новый access token по refresh token из cookie. Токен одноразовый: в той же сессии он заменяется
+    новым (ротация), а id сессии не меняется."""
+    if not refresh_token:
+        raise _refresh_failure("Нет refresh token: требуется вход")
+    old_hash = security.hash_refresh_token(refresh_token)
+    stored = crud.get_refresh_token(db, old_hash)
     if stored is None:
+        # Cookie не удаляем: возможно, этот токен только что заменил параллельный запрос,
+        # и команда удаления стёрла бы уже выданную новую cookie
         raise unauthorized("Некорректный refresh token")
     if stored.revoked_at is not None:
-        raise unauthorized("Refresh token отозван")
-    if _aware(stored.expires_at) <= datetime.now(timezone.utc):
-        raise unauthorized("Срок действия refresh token истёк")
+        raise _refresh_failure("Refresh token отозван")
+    if not crud.is_session_active(stored):
+        raise _refresh_failure("Срок действия refresh token истёк")
 
     user = crud.get_user(db, stored.user_id)
     if user is None:
-        raise unauthorized("Пользователь не найден")
-    crud.revoke_refresh_token(db, stored)
-    return _issue_tokens(db, user)
+        raise _refresh_failure("Пользователь не найден")
+    user_id, session_id = user.id, stored.id
+    new_token = security.generate_refresh_token()
+    if not crud.rotate_refresh_token(
+        db, session_id, old_hash, security.hash_refresh_token(new_token), security.refresh_token_expiry()
+    ):
+        raise unauthorized("Refresh token уже использован")
+    return _token_response(response, user_id, session_id, new_token)
 
 
-@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-def logout(data: schemas.RefreshRequest, db: Session = Depends(get_db)):
-    """Завершает текущую сессию: её refresh token больше не обновляет access token.
-    Запрос идемпотентен: неизвестный или уже отозванный токен тоже даёт 204."""
-    stored = crud.get_refresh_token(db, security.hash_refresh_token(data.refresh_token))
-    if stored is not None:
-        crud.revoke_refresh_token(db, stored)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(check_origin)])
+def logout(
+    db: Session = Depends(get_db),
+    refresh_token: str | None = Cookie(default=None, alias=settings.cookie_name),
+):
+    """Завершает текущую сессию: её refresh token отзывается, cookie удаляется.
+    Запрос идемпотентен: без cookie, с неизвестным или уже отозванным токеном тоже даёт 204."""
+    if refresh_token:
+        stored = crud.get_refresh_token(db, security.hash_refresh_token(refresh_token))
+        if stored is not None:
+            crud.revoke_refresh_token(db, stored)
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    _clear_refresh_cookie(response)
+    return response
 
 
 @router.get("/me", response_model=schemas.UserOut)

@@ -1,6 +1,6 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from . import models, schemas
@@ -42,6 +42,112 @@ def revoke_refresh_token(db: Session, token: models.RefreshToken) -> None:
     if token.revoked_at is None:
         token.revoked_at = datetime.now(timezone.utc)
         db.commit()
+
+
+def is_session_active(session: models.RefreshToken) -> bool:
+    expires_at = session.expires_at
+    if expires_at.tzinfo is None:  # SQLite возвращает время без пояса, PostgreSQL — с поясом
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    return session.revoked_at is None and expires_at > datetime.now(timezone.utc)
+
+
+def rotate_refresh_token(
+    db: Session, session_id: int, old_hash: str, new_hash: str, expires_at: datetime
+) -> bool:
+    """Заменяет токен сессии одним атомарным UPDATE. False — старый токен уже использован или отозван:
+    из нескольких одновременных запросов с одним токеном проходит только один."""
+    result = db.execute(
+        update(models.RefreshToken)
+        .where(
+            models.RefreshToken.id == session_id,
+            models.RefreshToken.token_hash == old_hash,
+            models.RefreshToken.revoked_at.is_(None),
+        )
+        .values(token_hash=new_hash, expires_at=expires_at)
+    )
+    db.commit()
+    return result.rowcount == 1
+
+
+def update_user(db: Session, user: models.User, name: str | None, email: str | None) -> models.User:
+    if name is not None:
+        user.name = name
+    if email is not None:
+        user.email = email.lower()
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def set_password_hash(db: Session, user: models.User, password_hash: str) -> None:
+    user.password_hash = password_hash
+    db.commit()
+
+
+def list_active_sessions(db: Session, user_id: int) -> list[models.RefreshToken]:
+    return list(
+        db.scalars(
+            select(models.RefreshToken)
+            .where(
+                models.RefreshToken.user_id == user_id,
+                models.RefreshToken.revoked_at.is_(None),
+                models.RefreshToken.expires_at > datetime.now(timezone.utc),
+            )
+            .order_by(models.RefreshToken.created_at.desc(), models.RefreshToken.id.desc())
+        )
+    )
+
+
+def get_user_session(db: Session, user_id: int, session_id: int) -> models.RefreshToken | None:
+    session = db.get(models.RefreshToken, session_id)
+    return session if session is not None and session.user_id == user_id else None
+
+
+def revoke_other_sessions(db: Session, user_id: int, keep_session_id: int | None) -> int:
+    """Отзывает все активные сессии пользователя, кроме указанной. Возвращает число отозванных."""
+    query = select(models.RefreshToken).where(
+        models.RefreshToken.user_id == user_id, models.RefreshToken.revoked_at.is_(None)
+    )
+    if keep_session_id is not None:
+        query = query.where(models.RefreshToken.id != keep_session_id)
+    sessions = list(db.scalars(query))
+    now = datetime.now(timezone.utc)
+    for session in sessions:
+        session.revoked_at = now
+    db.commit()
+    return len(sessions)
+
+
+def user_stats(db: Session, user_id: int) -> schemas.UserStats:
+    meetings = db.scalar(
+        select(func.count()).select_from(models.Meeting).where(models.Meeting.owner_id == user_id)
+    )
+    own_tasks = (
+        select(models.Task)
+        .join(models.Meeting, models.Task.meeting_id == models.Meeting.id)
+        .where(models.Meeting.owner_id == user_id)
+    )
+    by_status = dict(
+        db.execute(
+            select(models.Task.status, func.count())
+            .join(models.Meeting, models.Task.meeting_id == models.Meeting.id)
+            .where(models.Meeting.owner_id == user_id)
+            .group_by(models.Task.status)
+        ).all()
+    )
+    today = date.today()
+    not_done = own_tasks.where(models.Task.status != schemas.TaskStatus.done.value).subquery()
+    overdue = db.scalar(select(func.count()).select_from(not_done).where(not_done.c.deadline < today))
+    next_deadline = db.scalar(
+        select(func.min(not_done.c.deadline)).where(not_done.c.deadline >= today)
+    )
+    return schemas.UserStats(
+        meetings=meetings or 0,
+        tasks_total=sum(by_status.values()),
+        tasks_by_status=schemas.TaskStats(**{k: v for k, v in by_status.items() if k in schemas.TaskStats.model_fields}),
+        tasks_overdue=overdue or 0,
+        next_deadline=next_deadline,
+    )
 
 
 def delete_expired_refresh_tokens(db: Session, user_id: int) -> None:

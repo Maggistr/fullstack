@@ -1,4 +1,6 @@
-from pydantic import Field
+from typing import Literal
+
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
 
@@ -18,7 +20,26 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = Field(default=15, ge=1)
     refresh_token_expire_days: int = Field(default=7, ge=1)
 
+    # production включает проверки, обязательные для боевого развёртывания
+    app_env: Literal["development", "production"] = "development"
+
+    # Refresh token хранится в httpOnly-cookie: JavaScript страницы его не видит
+    cookie_name: str = "refresh_token"
+    # Cookie отправляется только на адреса /auth/* (обновление и выход)
+    cookie_path: str = "/auth"
+    # В production (HTTPS) должно быть true
+    cookie_secure: bool = False
+    cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    @model_validator(mode="after")
+    def _check_cookie_policy(self):
+        if self.cookie_samesite == "none" and not self.cookie_secure:
+            raise ValueError("COOKIE_SAMESITE=none допустим только вместе с COOKIE_SECURE=true")
+        if self.app_env == "production" and not self.cookie_secure:
+            raise ValueError("APP_ENV=production требует COOKIE_SECURE=true")
+        return self
 
     @property
     def database_url(self) -> URL:

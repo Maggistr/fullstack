@@ -70,6 +70,29 @@ def login(client, email, password=PASSWORD):
     return client.post("/auth/login", data={"username": email, "password": password})
 
 
+COOKIE = "refresh_token"
+
+
+def login_tokens(client, email, password=PASSWORD) -> dict:
+    """Вход: access token берётся из тела ответа, refresh token — из httpOnly-cookie."""
+    response = login(client, email, password)
+    assert response.status_code == 200, response.text
+    return {**response.json(), "refresh_token": response.cookies.get(COOKIE)}
+
+
+def cookie_header(token):
+    return {"Cookie": f"{COOKIE}={token}"} if token else {}
+
+
+def post_refresh(client, token, **headers):
+    """Обновление токена с заданной refresh-cookie (явный заголовок, чтобы не зависеть от cookie клиента)."""
+    return client.post("/auth/refresh", headers={**cookie_header(token), **headers})
+
+
+def post_logout(client, token, **headers):
+    return client.post("/auth/logout", headers={**cookie_header(token), **headers})
+
+
 @pytest.fixture()
 def anon(_app):
     """Клиент без авторизации."""
