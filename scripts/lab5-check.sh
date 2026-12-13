@@ -477,6 +477,8 @@ try:
           login(EMAIL_A2, PASSWORD)[0] == 401 and login(EMAIL_A2, NEW_PASSWORD)[0] == 200)
     check("После смены пароля другая сессия завершена (refresh → 401)",
           call("POST", "/auth/refresh", cookie=tok_x["refresh_token"])[0] == 401)
+    check("Access token завершённой сессии отклоняется сразу, а не через 15 минут (401)",
+          call("GET", "/auth/me", tok_x["access_token"])[0] == 401)
 
     s, sessions, _ = call("GET", "/users/me/sessions", A)
     current = [x for x in sessions if x["current"]] if s == 200 else []
@@ -537,6 +539,8 @@ try:
     s, _, h_out = call("POST", "/auth/logout", cookie=tok2["refresh_token"])
     check("POST /auth/logout → 204 и команда удалить cookie (Max-Age=0)",
           s == 204 and "Max-Age=0" in set_cookie_line(h_out))
+    check("После выхода access token этой сессии тоже перестаёт работать (401)",
+          call("GET", "/auth/me", tok2["access_token"])[0] == 401)
     s, _, _ = call("POST", "/auth/refresh", cookie=tok2["refresh_token"])
     check("После выхода refresh token не работает → 401", s == 401)
 finally:
@@ -561,7 +565,7 @@ if [ "$USE_FRONTEND" -eq 1 ]; then
   if [ "$FORCE_INSTALL" -eq 1 ] || [ ! -d node_modules ] || [ ! -f "$NPM_MARK" ] \
     || { [ -f package-lock.json ] && [ package-lock.json -nt "$NPM_MARK" ]; } || [ package.json -nt "$NPM_MARK" ]; then
     if [ -f package-lock.json ]; then npm_cmd=(npm ci --no-audit --no-fund); else npm_cmd=(npm install --no-audit --no-fund); fi
-    warn "Установка зависимостей frontend (при первом запуске это долго, особенно на диске /mnt/c)"
+    warn "Установка зависимостей frontend (при первом запуске это долго)"
     if "${npm_cmd[@]}" >"$LOG_DIR/npm-install.log" 2>&1; then ok "npm: зависимости установлены"; else tail -20 "$LOG_DIR/npm-install.log"; die "npm install завершился с ошибкой"; fi
   else
     ok "Зависимости frontend уже установлены (пропуск; --install — переустановить)"

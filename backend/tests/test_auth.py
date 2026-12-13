@@ -102,6 +102,23 @@ def test_samesite_none_requires_secure():
     assert Settings(**base, cookie_samesite="none", cookie_secure=True).cookie_samesite == "none"
 
 
+def test_production_requires_secure_cookie():
+    """Опасная конфигурация не должна запускаться: в production cookie обязана быть Secure."""
+    base = dict(postgres_user="u", postgres_password="p", postgres_db="d", jwt_secret_key="k" * 32)
+    with pytest.raises(ValidationError, match="COOKIE_SECURE"):
+        Settings(**base, app_env="production", cookie_secure=False)
+    assert Settings(**base, app_env="production", cookie_secure=True).app_env == "production"
+    # в разработке по http Secure включать не обязательно
+    dev = Settings(**base)
+    assert dev.app_env == "development" and dev.cookie_secure is False
+
+
+def test_unknown_app_env_is_rejected():
+    base = dict(postgres_user="u", postgres_password="p", postgres_db="d", jwt_secret_key="k" * 32)
+    with pytest.raises(ValidationError):
+        Settings(**base, app_env="prod")  # опечатка не должна молча отключать проверки
+
+
 def test_access_token_is_jwt_with_expiry(anon):
     register(anon, "a@example.com")
     token = login_tokens(anon, "a@example.com")["access_token"]
