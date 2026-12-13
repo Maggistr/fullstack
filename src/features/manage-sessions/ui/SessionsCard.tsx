@@ -57,29 +57,27 @@ export default function SessionsCard() {
               {sessions.map((s, index) => (
                 <Box key={s.id}>
                   {index > 0 && <Divider component="li" />}
-                  <ListItem
-                    disableGutters
-                    secondaryAction={
-                      s.current ? (
-                        <Chip label="Эта сессия" color="primary" size="small" />
-                      ) : (
-                        <Button
-                          size="small"
-                          color="error"
-                          onClick={() => revokeOne(s.id)}
-                          disabled={pendingId === s.id}
-                          startIcon={pendingId === s.id ? <CircularProgress size={14} color="inherit" /> : <LogoutIcon fontSize="small" />}
-                          aria-label={`Завершить сессию от ${formatDateTime(s.createdAt)}`}
-                        >
-                          Завершить
-                        </Button>
-                      )
-                    }
-                  >
+                  {/* на узком экране кнопка переносится под даты, а не наезжает на них */}
+                  <ListItem disableGutters sx={{ flexWrap: "wrap", justifyContent: "space-between", columnGap: 2 }}>
                     <ListItemText
+                      sx={{ flex: "1 1 220px" }}
                       primary={`Вход: ${formatDateTime(s.createdAt)}`}
                       secondary={`Действует до ${formatDateTime(s.expiresAt)}`}
                     />
+                    {s.current ? (
+                      <Chip label="Эта сессия" color="primary" size="small" />
+                    ) : (
+                      <Button
+                        size="small"
+                        color="error"
+                        onClick={() => revokeOne(s.id)}
+                        disabled={pendingId === s.id}
+                        startIcon={pendingId === s.id ? <CircularProgress size={14} color="inherit" /> : <LogoutIcon fontSize="small" />}
+                        aria-label={`Завершить сессию от ${formatDateTime(s.createdAt)}`}
+                      >
+                        Завершить
+                      </Button>
+                    )}
                   </ListItem>
                 </Box>
               ))}
