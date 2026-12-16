@@ -116,38 +116,56 @@ export default function MeetingPage() {
             <List dense>
               {tasks.map((t) => (
                 <Fade key={t.id} in appear>
+                  {/* Текст слева сжимается и переносится (длинные слова тоже), действия справа не разрываются.
+                      На узком экране действия переходят под текст, а не уезжают по одной. */}
                   <ListItem
                     divider
-                    sx={{ flexWrap: "wrap", gap: 1 }}
-                    secondaryAction={undefined}
+                    sx={{
+                      display: "flex",
+                      flexDirection: { xs: "column", sm: "row" },
+                      alignItems: { xs: "stretch", sm: "center" },
+                      gap: { xs: 1, sm: 2 },
+                      py: 1,
+                    }}
                   >
                     <ListItemText
-                      sx={{ minWidth: 200 }}
+                      sx={{ flex: "1 1 0", minWidth: 0, m: 0 }}
                       primary={t.title}
+                      primaryTypographyProps={{ sx: { overflowWrap: "anywhere" } }}
                       secondary={
                         <>
                           {t.assignee}, до <DeadlineText deadline={t.deadline} status={t.status} />
                         </>
                       }
-                      secondaryTypographyProps={{ component: "div" }}
+                      secondaryTypographyProps={{ component: "div", sx: { overflowWrap: "anywhere" } }}
                     />
-                    <TaskStatusChip status={t.status} />
-                    <TaskStatusSelect
-                      task={t}
-                      onChanged={(updated) =>
-                        update((d) => ({ ...d, tasks: d.tasks.map((x) => (x.id === updated.id ? updated : x)) }))
-                      }
-                    />
-                    <EditTaskButton
-                      task={t}
-                      onSaved={(updated) =>
-                        update((d) => ({ ...d, tasks: d.tasks.map((x) => (x.id === updated.id ? updated : x)) }))
-                      }
-                    />
-                    <DeleteTaskButton
-                      task={t}
-                      onDeleted={(removed) => update((d) => ({ ...d, tasks: d.tasks.filter((x) => x.id !== removed.id) }))}
-                    />
+                    <Stack
+                      direction="row"
+                      alignItems="center"
+                      spacing={1}
+                      sx={{ flexShrink: 0, flexWrap: { xs: "wrap", sm: "nowrap" }, rowGap: 1 }}
+                    >
+                      {/* Фиксированная ширина чипа выравнивает списки статусов во всех строках */}
+                      <Box sx={{ width: 84, display: "flex", justifyContent: "flex-end" }}>
+                        <TaskStatusChip status={t.status} />
+                      </Box>
+                      <TaskStatusSelect
+                        task={t}
+                        onChanged={(updated) =>
+                          update((d) => ({ ...d, tasks: d.tasks.map((x) => (x.id === updated.id ? updated : x)) }))
+                        }
+                      />
+                      <EditTaskButton
+                        task={t}
+                        onSaved={(updated) =>
+                          update((d) => ({ ...d, tasks: d.tasks.map((x) => (x.id === updated.id ? updated : x)) }))
+                        }
+                      />
+                      <DeleteTaskButton
+                        task={t}
+                        onDeleted={(removed) => update((d) => ({ ...d, tasks: d.tasks.filter((x) => x.id !== removed.id) }))}
+                      />
+                    </Stack>
                   </ListItem>
                 </Fade>
               ))}

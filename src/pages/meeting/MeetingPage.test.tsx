@@ -239,6 +239,30 @@ describe("MeetingPage: задачи", () => {
     });
   });
 
+  it("статус и кнопки действий образуют одну группу, отдельную от текста задачи", async () => {
+    serverWith();
+    renderPage();
+    const edit = await screen.findByRole("button", { name: "Редактировать задачу «Подготовить макеты»" });
+    const remove = screen.getByRole("button", { name: "Удалить задачу «Подготовить макеты»" });
+
+    // Группа действий: рядом лежат статус и обе кнопки, а текст задачи в неё не входит.
+    // Так длинный текст переносится в своей колонке и не сдвигает иконки на другую строку.
+    const group = edit.parentElement as HTMLElement;
+    expect(group).toContainElement(remove);
+    expect(within(group).getAllByText("В работе").length).toBeGreaterThan(0); // чип и список статуса
+    expect(within(group).queryByText("Подготовить макеты")).not.toBeInTheDocument();
+  });
+
+  it("длинное название и длинное слово не ломают строку задачи", async () => {
+    const long = ("Подготовить_финальный_план_работ_на_январь_и_согласовать_бюджет_с_отделом_закупок_и_юристами " + "очень длинное описание ".repeat(8)).trim();
+    serverWith([taskDto({ title: long })]);
+    renderPage();
+    const edit = await screen.findByRole("button", { name: `Редактировать задачу «${long}»` });
+    expect(screen.getByText(long)).toBeInTheDocument(); // название выведено целиком, не обрезано
+    expect(edit.parentElement).toContainElement(screen.getByRole("button", { name: `Удалить задачу «${long}»` }));
+    expect(within(edit.parentElement as HTMLElement).queryByText(long)).not.toBeInTheDocument();
+  });
+
   it("валидирует форму редактирования задачи", async () => {
     const { calls } = serverWith();
     const user = userEvent.setup();
